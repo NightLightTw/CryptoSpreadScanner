@@ -12,8 +12,9 @@ class UiReporter:
     YELLOW = "\033[93m"
     RESET = "\033[0m"
 
-    def __init__(self, *, enable_color: bool = True) -> None:
+    def __init__(self, *, enable_color: bool = True, top_n: int = 0) -> None:
         self._enable_color = enable_color
+        self._top_n = top_n
 
     def render(
         self,
@@ -50,8 +51,6 @@ class UiReporter:
         print("-" * 98)
 
         for key in sorted(quotes.keys()):
-            if "/TWD" in key:
-                continue
             q = quotes[key]
             bid = f"{q.bid:.8f}" if q.bid is not None else "-"
             ask = f"{q.ask:.8f}" if q.ask is not None else "-"
@@ -61,17 +60,27 @@ class UiReporter:
 
     def _render_results(self, results: Dict[str, StrategyResult]) -> None:
         print("Strategy Results")
-        print("Columns: EDGE=REV-COST, FEES=buy_fee+sell_fee, SLIP=slippage deduction")
+        print("Columns: ranked by NET(%) desc | EDGE=REV-COST, FEES=buy_fee+sell_fee, SLIP=slippage deduction")
         print("-" * 160)
         print(
-            f"{'STRATEGY':<12} {'STATUS':<12} {'COST(USDT)':>12} {'REV(USDT)':>12} "
+            f"{'RANK':>4} {'STRATEGY':<16} {'STATUS':<12} {'COST(USDT)':>12} {'REV(USDT)':>12} "
             f"{'EDGE(USDT)':>12} {'FEES(USDT)':>12} {'SLIP(USDT)':>12} "
             f"{'NET(USDT)':>12} {'NET(%)':>10} {'ALERT':>8}"
         )
         print("-" * 160)
 
-        for key in sorted(results.keys()):
-            r = results[key]
+        ordered = sorted(
+            results.values(),
+            key=lambda r: (
+                0 if r.status == "ok" else 1,
+                -r.net_profit_pct,
+                r.name,
+            ),
+        )
+        if self._top_n > 0:
+            ordered = ordered[: self._top_n]
+
+        for idx, r in enumerate(ordered, start=1):
             status_cell = f"{r.status:<12}"
             net_pct_cell = f"{r.net_profit_pct:>10.4f}"
             fees_total = r.buy_fee_twd + r.sell_fee_twd
@@ -90,7 +99,7 @@ class UiReporter:
                     net_pct_cell = self._color(net_pct_cell, self.RED)
 
             print(
-                f"{r.name:<12} {status_cell} {r.cost_twd:>12.4f} {r.revenue_twd:>12.4f} "
+                f"{idx:>4} {r.name:<16} {status_cell} {r.cost_twd:>12.4f} {r.revenue_twd:>12.4f} "
                 f"{r.gross_edge_twd:>12.4f} {fees_total:>12.4f} {r.slippage_twd:>12.4f} "
                 f"{r.net_profit_twd:>12.4f} {net_pct_cell} {str(r.alert):>8}"
             )

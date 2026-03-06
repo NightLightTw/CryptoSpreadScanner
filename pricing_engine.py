@@ -28,6 +28,7 @@ class MonitorConfig:
     slippage_model: str = "fixed"  # "fixed" | "orderbook"
     max_timestamp_diff_ms: int = 1500
     sync_timestamp_source: str = "received"  # "received" | "exchange"
+    symbols: Tuple[str, ...] = ("ADA",)
 
     # Spot fee defaults (VIP0 base):
     # Binance: maker 0.1%, taker 0.1%
@@ -184,27 +185,6 @@ def _simulate_buy_with_budget(asks: Sequence[Level], budget_quote: float) -> Opt
     return acquired_base, avg_price
 
 
-def _simulate_buy_base(asks: Sequence[Level], qty_base: float) -> Optional[Tuple[float, float]]:
-    if qty_base <= 0:
-        return None
-    remaining = qty_base
-    spent_quote = 0.0
-
-    for price, level_qty in asks:
-        if remaining <= 0:
-            break
-        if price <= 0 or level_qty <= 0:
-            continue
-        take_base = min(level_qty, remaining)
-        spent_quote += take_base * price
-        remaining -= take_base
-
-    if remaining > 1e-9:
-        return None
-    avg_price = spent_quote / qty_base
-    return spent_quote, avg_price
-
-
 def _simulate_sell_base(bids: Sequence[Level], qty_base: float) -> Optional[Tuple[float, float]]:
     if qty_base <= 0:
         return None
@@ -226,35 +206,35 @@ def _simulate_sell_base(bids: Sequence[Level], qty_base: float) -> Optional[Tupl
     return got_quote, avg_price
 
 
-def _evaluate_ada_orderbook(
+def _evaluate_pair_orderbook(
     *,
     strategy_name: str,
-    binance_ada_usdt: Quote,
-    bitopro_ada_usdt: Quote,
-    bitopro_usdt_twd: Quote,
+    binance_pair: Quote,
+    bitopro_pair: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
 ) -> StrategyResult:
-    if not binance_ada_usdt.asks or not bitopro_ada_usdt.bids:
+    if not binance_pair.asks or not bitopro_pair.bids:
         return _invalid_result(strategy_name, "orderbook depth missing for one or more symbols", config.alert_threshold_pct)
 
-    buy_ada = _simulate_buy_with_budget(binance_ada_usdt.asks, config.trade_size_usdt)
-    if buy_ada is None:
-        return _invalid_result(strategy_name, "insufficient Binance ADA/USDT ask depth", config.alert_threshold_pct)
-    qty_ada, avg_buy_ada_usdt = buy_ada
+    buy_base = _simulate_buy_with_budget(binance_pair.asks, config.trade_size_usdt)
+    if buy_base is None:
+        return _invalid_result(strategy_name, f"insufficient Binance {binance_pair.symbol} ask depth", config.alert_threshold_pct)
+    qty_base, avg_buy_price = buy_base
 
-    sell_ada = _simulate_sell_base(bitopro_ada_usdt.bids, qty_ada)
-    if sell_ada is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro ADA/USDT bid depth", config.alert_threshold_pct)
-    revenue_usdt, _ = sell_ada
-    cost_usdt = qty_ada * avg_buy_ada_usdt
+    sell_base = _simulate_sell_base(bitopro_pair.bids, qty_base)
+    if sell_base is None:
+        return _invalid_result(strategy_name, f"insufficient BitoPro {bitopro_pair.symbol} bid depth", config.alert_threshold_pct)
+    revenue_usdt, _ = sell_base
 
-    stale = _has_stale(binance_ada_usdt, bitopro_ada_usdt)
+    cost_usdt = qty_base * avg_buy_price
+
+    stale = _has_stale(binance_pair, bitopro_pair)
     out_of_sync = _is_out_of_sync(
         config.max_timestamp_diff_ms,
         config.sync_timestamp_source,
-        binance_ada_usdt,
-        bitopro_ada_usdt,
+        binance_pair,
+        bitopro_pair,
     )
 
     return _build_result(
@@ -272,84 +252,31 @@ def _evaluate_ada_orderbook(
     )
 
 
-def _evaluate_usdt_orderbook(
+def _evaluate_pair_fixed(
     *,
     strategy_name: str,
-    binance_usdt_fdusd: Quote,
-    bitopro_usdt_twd: Quote,
+    binance_pair: Quote,
+    bitopro_pair: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
 ) -> StrategyResult:
-    if not binance_usdt_fdusd.asks or not bitopro_usdt_twd.asks or not bitopro_usdt_twd.bids:
-        return _invalid_result(strategy_name, "orderbook depth missing for one or more symbols", config.alert_threshold_pct)
-
-    qty_usdt = config.trade_size_usdt
-    buy_usdt_binance = _simulate_buy_base(binance_usdt_fdusd.asks, qty_usdt)
-    if buy_usdt_binance is None:
-        return _invalid_result(strategy_name, "insufficient Binance USDT/FDUSD ask depth", config.alert_threshold_pct)
-    _, avg_usdt_fdusd_ask = buy_usdt_binance
-
-    sell_usdt = _simulate_sell_base(bitopro_usdt_twd.bids, qty_usdt)
-    if sell_usdt is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD bid depth", config.alert_threshold_pct)
-    sell_twd, _ = sell_usdt
-
-    rebuy_usdt = _simulate_buy_with_budget(bitopro_usdt_twd.asks, sell_twd)
-    if rebuy_usdt is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
-    revenue_usdt, _ = rebuy_usdt
-
-    cost_usdt = qty_usdt * avg_usdt_fdusd_ask
-
-    stale = _has_stale(binance_usdt_fdusd, bitopro_usdt_twd)
-    out_of_sync = _is_out_of_sync(
-        config.max_timestamp_diff_ms,
-        config.sync_timestamp_source,
-        binance_usdt_fdusd,
-        bitopro_usdt_twd,
-    )
-
-    return _build_result(
-        name=strategy_name,
-        cost_twd=cost_usdt,
-        revenue_twd=revenue_usdt,
-        threshold_pct=config.alert_threshold_pct,
-        buy_fee=scenario.buy_fee,
-        sell_fee=scenario.sell_fee,
-        slippage_bps=config.slippage_bps,
-        stale=stale,
-        out_of_sync=out_of_sync,
-        max_timestamp_diff_ms=config.max_timestamp_diff_ms,
-        slippage_cost_override=0.0,
-    )
-
-
-def _evaluate_ada_fixed(
-    *,
-    strategy_name: str,
-    binance_ada_usdt: Quote,
-    bitopro_ada_usdt: Quote,
-    bitopro_usdt_twd: Quote,
-    config: MonitorConfig,
-    scenario: FeeScenario,
-) -> StrategyResult:
-    for q in (binance_ada_usdt, bitopro_ada_usdt):
+    for q in (binance_pair, bitopro_pair):
         if not _is_quote_usable(q):
             return _invalid_result(strategy_name, f"invalid quote: {q.exchange} {q.symbol}", config.alert_threshold_pct)
 
-    assert binance_ada_usdt.ask is not None
-    assert bitopro_ada_usdt.bid is not None
+    assert binance_pair.ask is not None
+    assert bitopro_pair.bid is not None
 
-    qty_ada = config.trade_size_usdt / binance_ada_usdt.ask
-    cost_usdt = qty_ada * binance_ada_usdt.ask
-    revenue_usdt = qty_ada * bitopro_ada_usdt.bid
+    qty_base = config.trade_size_usdt / binance_pair.ask
+    cost_usdt = qty_base * binance_pair.ask
+    revenue_usdt = qty_base * bitopro_pair.bid
 
-    stale = _has_stale(binance_ada_usdt, bitopro_ada_usdt)
+    stale = _has_stale(binance_pair, bitopro_pair)
     out_of_sync = _is_out_of_sync(
         config.max_timestamp_diff_ms,
         config.sync_timestamp_source,
-        binance_ada_usdt,
-        bitopro_ada_usdt,
+        binance_pair,
+        bitopro_pair,
     )
 
     return _build_result(
@@ -366,96 +293,26 @@ def _evaluate_ada_fixed(
     )
 
 
-def _evaluate_usdt_fixed(
+def _evaluate_pair_core(
     *,
     strategy_name: str,
-    binance_usdt_fdusd: Quote,
-    bitopro_usdt_twd: Quote,
-    config: MonitorConfig,
-    scenario: FeeScenario,
-) -> StrategyResult:
-    for q in (binance_usdt_fdusd, bitopro_usdt_twd):
-        if not _is_quote_usable(q):
-            return _invalid_result(strategy_name, f"invalid quote: {q.exchange} {q.symbol}", config.alert_threshold_pct)
-
-    assert binance_usdt_fdusd.ask is not None
-    assert bitopro_usdt_twd.ask is not None
-    assert bitopro_usdt_twd.bid is not None
-
-    qty_usdt = config.trade_size_usdt
-    cost_usdt = qty_usdt * binance_usdt_fdusd.ask
-    revenue_usdt = qty_usdt * (bitopro_usdt_twd.bid / bitopro_usdt_twd.ask)
-
-    stale = _has_stale(binance_usdt_fdusd, bitopro_usdt_twd)
-    out_of_sync = _is_out_of_sync(
-        config.max_timestamp_diff_ms,
-        config.sync_timestamp_source,
-        binance_usdt_fdusd,
-        bitopro_usdt_twd,
-    )
-
-    return _build_result(
-        name=strategy_name,
-        cost_twd=cost_usdt,
-        revenue_twd=revenue_usdt,
-        threshold_pct=config.alert_threshold_pct,
-        buy_fee=scenario.buy_fee,
-        sell_fee=scenario.sell_fee,
-        slippage_bps=config.slippage_bps,
-        stale=stale,
-        out_of_sync=out_of_sync,
-        max_timestamp_diff_ms=config.max_timestamp_diff_ms,
-    )
-
-
-def _evaluate_ada_core(
-    *,
-    strategy_name: str,
-    binance_ada_usdt: Quote,
-    bitopro_ada_usdt: Quote,
-    bitopro_usdt_twd: Quote,
+    binance_pair: Quote,
+    bitopro_pair: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
 ) -> StrategyResult:
     if config.slippage_model == "orderbook":
-        return _evaluate_ada_orderbook(
+        return _evaluate_pair_orderbook(
             strategy_name=strategy_name,
-            binance_ada_usdt=binance_ada_usdt,
-            bitopro_ada_usdt=bitopro_ada_usdt,
-            bitopro_usdt_twd=bitopro_usdt_twd,
+            binance_pair=binance_pair,
+            bitopro_pair=bitopro_pair,
             config=config,
             scenario=scenario,
         )
-    return _evaluate_ada_fixed(
+    return _evaluate_pair_fixed(
         strategy_name=strategy_name,
-        binance_ada_usdt=binance_ada_usdt,
-        bitopro_ada_usdt=bitopro_ada_usdt,
-        bitopro_usdt_twd=bitopro_usdt_twd,
-        config=config,
-        scenario=scenario,
-    )
-
-
-def _evaluate_usdt_core(
-    *,
-    strategy_name: str,
-    binance_usdt_fdusd: Quote,
-    bitopro_usdt_twd: Quote,
-    config: MonitorConfig,
-    scenario: FeeScenario,
-) -> StrategyResult:
-    if config.slippage_model == "orderbook":
-        return _evaluate_usdt_orderbook(
-            strategy_name=strategy_name,
-            binance_usdt_fdusd=binance_usdt_fdusd,
-            bitopro_usdt_twd=bitopro_usdt_twd,
-            config=config,
-            scenario=scenario,
-        )
-    return _evaluate_usdt_fixed(
-        strategy_name=strategy_name,
-        binance_usdt_fdusd=binance_usdt_fdusd,
-        bitopro_usdt_twd=bitopro_usdt_twd,
+        binance_pair=binance_pair,
+        bitopro_pair=bitopro_pair,
         config=config,
         scenario=scenario,
     )
@@ -468,24 +325,32 @@ def evaluate_all(quotes: Dict[str, Quote], config: MonitorConfig) -> Dict[str, S
     ]
 
     results: Dict[str, StrategyResult] = {}
-    for sc in scenarios:
-        ada_name = f"ADA_{sc.label}"
-        usdt_name = f"USDT_{sc.label}"
-        results[ada_name] = _evaluate_ada_core(
-            strategy_name=ada_name,
-            binance_ada_usdt=quotes["binance:ADA/USDT"],
-            bitopro_ada_usdt=quotes["bitopro:ADA/USDT"],
-            bitopro_usdt_twd=quotes["bitopro:USDT/TWD"],
-            config=config,
-            scenario=sc,
-        )
-        results[usdt_name] = _evaluate_usdt_core(
-            strategy_name=usdt_name,
-            binance_usdt_fdusd=quotes["binance:USDT/FDUSD"],
-            bitopro_usdt_twd=quotes["bitopro:USDT/TWD"],
-            config=config,
-            scenario=sc,
-        )
+    for base in config.symbols:
+        base_u = base.upper().strip()
+        if not base_u:
+            continue
+        symbol = f"{base_u}/USDT"
+        binance_key = f"binance:{symbol}"
+        bitopro_key = f"bitopro:{symbol}"
+
+        binance_quote = quotes.get(binance_key)
+        bitopro_quote = quotes.get(bitopro_key)
+
+        if binance_quote is None or bitopro_quote is None:
+            for sc in scenarios:
+                name = f"{base_u}_{sc.label}"
+                results[name] = _invalid_result(name, f"missing quote: {symbol}", config.alert_threshold_pct)
+            continue
+
+        for sc in scenarios:
+            name = f"{base_u}_{sc.label}"
+            results[name] = _evaluate_pair_core(
+                strategy_name=name,
+                binance_pair=binance_quote,
+                bitopro_pair=bitopro_quote,
+                config=config,
+                scenario=sc,
+            )
 
     return results
 
@@ -497,13 +362,12 @@ def evaluate_ada_strategy(
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
 ) -> StrategyResult:
-    # Backward-compatible helper: uses taker fees.
+    # Backward-compatible helper: uses taker fees and ignores bitopro_usdt_twd in USDT-only mode.
     scenario = FeeScenario("TAKER", buy_fee=config.binance_taker_fee, sell_fee=config.bitopro_taker_fee)
-    return _evaluate_ada_core(
+    return _evaluate_pair_core(
         strategy_name="ADA_TAKER",
-        binance_ada_usdt=binance_ada_usdt,
-        bitopro_ada_usdt=bitopro_ada_usdt,
-        bitopro_usdt_twd=bitopro_usdt_twd,
+        binance_pair=binance_ada_usdt,
+        bitopro_pair=bitopro_ada_usdt,
         config=config,
         scenario=scenario,
     )
@@ -515,12 +379,5 @@ def evaluate_usdt_strategy(
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
 ) -> StrategyResult:
-    # Backward-compatible helper: uses taker fees.
-    scenario = FeeScenario("TAKER", buy_fee=config.binance_taker_fee, sell_fee=config.bitopro_taker_fee)
-    return _evaluate_usdt_core(
-        strategy_name="USDT_TAKER",
-        binance_usdt_fdusd=binance_usdt_fdusd,
-        bitopro_usdt_twd=bitopro_usdt_twd,
-        config=config,
-        scenario=scenario,
-    )
+    # Legacy helper retained for compatibility.
+    return _invalid_result("USDT_TAKER", "legacy usdt strategy is disabled in multi-symbol mode", config.alert_threshold_pct)

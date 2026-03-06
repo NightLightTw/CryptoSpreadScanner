@@ -1,16 +1,16 @@
 # Binance -> BitoPro Premium Monitor
 
-Real-time CLI monitor for Binance buy vs BitoPro sell profitability (ADA + USDT), based on `ccxt` and `asyncio`.
+Real-time CLI monitor for Binance buy vs BitoPro sell profitability (multi-symbol), based on `ccxt` and `asyncio`.
 
 ## Features
 
 - 1-second polling by default (`--poll-interval` configurable)
-- Two strategies:
-  - `ADA`: Buy `ADA/USDT` on Binance, sell `ADA/USDT` on BitoPro
-  - `USDT`: Binance `USDT/FDUSD` benchmark vs BitoPro `USDT` market round-trip (USDT-equivalent)
+- Multi-symbol strategy:
+  - For each base coin: Buy `<BASE>/USDT` on Binance, sell `<BASE>/USDT` on BitoPro
 - Includes fees + slippage in net profit calculation
 - Stale quote / out-of-sync timestamp protection
-- Terminal alert when net profit % exceeds threshold (`--alert-threshold`, default 0.2)
+- Terminal ranking from highest to lowest `NET(%)`
+- Terminal alert when net profit % exceeds threshold (`--alert-threshold`, default `0.2`)
 
 ## Setup
 
@@ -29,19 +29,25 @@ python main.py
 Example:
 
 ```bash
-python main.py --poll-interval 1.0 --alert-threshold 0.2 --trade-size-usdt 1000 --slippage-bps 2
+python main.py --poll-interval 1.0 --alert-threshold 0.2 --trade-size-usdt 1000 --symbols ADA,BTC,ETH
 ```
 
 VIP example:
 
 ```bash
-python main.py --binance-vip 9 --use-bnb-discount --bitopro-vip 6 --use-bito-discount
+python main.py --binance-vip 9 --use-bnb-discount --bitopro-vip 6 --use-bito-discount --symbols ADA,BTC,ETH,SOL,XRP
 ```
 
 Orderbook slippage example:
 
 ```bash
-python main.py --slippage-model orderbook --orderbook-depth 20
+python main.py --slippage-model orderbook --orderbook-depth 20 --symbols ADA,BTC,ETH,SOL,XRP,DOGE
+```
+
+Top-N ranking example:
+
+```bash
+python main.py --slippage-model orderbook --orderbook-depth 20 --symbols ADA,BTC,ETH,SOL,XRP,DOGE,TRX,LINK,AVAX,DOT --top-n 20
 ```
 
 ## CLI arguments
@@ -52,6 +58,8 @@ python main.py --slippage-model orderbook --orderbook-depth 20
 - `--slippage-bps` (default: `2.0`)
 - `--slippage-model` (default: `fixed`, options: `fixed` or `orderbook`)
 - `--orderbook-depth` (default: `20`, used when `--slippage-model orderbook`)
+- `--symbols` (default: `ADA,BTC,ETH,SOL,XRP,DOGE,TRX,LINK,AVAX,DOT`)
+- `--top-n` (default: `0`, show all rows; set positive integer to show top ranked rows only)
 - `--max-timestamp-diff-ms` (default: `1500`)
 - `--sync-timestamp-source` (default: `received`, options: `received` or `exchange`)
 - `--retries` (default: `2`)
@@ -74,13 +82,12 @@ python main.py --slippage-model orderbook --orderbook-depth 20
 ## Notes
 
 - This tool is read-only and does not place orders.
-- `USDT/FDUSD` is treated as a USD-peg approximation.
 - If a quote request fails, the monitor keeps running and marks stale/error states.
 - It calculates both fee scenarios simultaneously: `*_TAKER` and `*_MAKER`.
 - `fixed` slippage model uses `--slippage-bps` as a constant deduction.
 - `orderbook` slippage model simulates VWAP from live depth and does not apply additional fixed bps deduction.
 - Out-of-sync detection defaults to local receive timestamps (`received`) to reduce false positives caused by cross-exchange clock differences.
-- VIP tiers are maintained in [fee_profiles.py](/Users/zhangzizhong/Documents/bitopro_premium_monitor/fee_profiles.py).
+- VIP tiers are maintained in `fee_profiles.py`.
 - BitoPro tier data source: [BitoPro public fees endpoint](https://www.bitopro.com/ns-api/v3/provisioning/limitations-and-fees).
 - Binance tier data source: [Binance Trading Fee](https://www.binance.com/en/fee/trading) (manually maintained due anti-bot page protection).
 - On each startup (unless `--skip-fee-check`), the monitor runs:
@@ -90,10 +97,11 @@ python main.py --slippage-model orderbook --orderbook-depth 20
 ## One-order Assumptions
 
 - One order size is defined by `--trade-size-usdt` (default `1000` USDT).
-- ADA path: Buy `ADA/USDT` on Binance, then sell `ADA/USDT` on BitoPro.
-- USDT path: Use Binance `USDT/FDUSD` as benchmark, and evaluate BitoPro `USDT` market in USDT-equivalent terms.
+- All strategies are USDT-denominated.
+- For each configured symbol in `--symbols`: buy `<BASE>/USDT` on Binance and sell `<BASE>/USDT` on BitoPro.
 - Net formula: `net = edge - buy_fee - sell_fee - slip`.
 - In `orderbook` mode, slippage is embedded in VWAP `COST/REV`; extra fixed slip deduction is `0`.
+- Strategy table is ranked by `NET(%)` descending (best opportunity first).
 
 ## Tests
 

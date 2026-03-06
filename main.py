@@ -25,6 +25,8 @@ async def run_monitor(args: argparse.Namespace) -> None:
             print(f"- {result.exchange}: {result.status.upper()} | {result.detail}")
         print()
 
+    requested_symbols = tuple(s.strip().upper() for s in args.symbols.split(",") if s.strip())
+
     binance_maker_fee = args.binance_maker_fee
     binance_taker_fee = args.binance_taker_fee
     bitopro_maker_fee = args.bitopro_maker_fee
@@ -66,30 +68,11 @@ async def run_monitor(args: argparse.Namespace) -> None:
         bitopro_taker_fee *= 0.8
         bitopro_profile = "CUSTOM+BITO"
 
-    config = MonitorConfig(
-        alert_threshold_pct=args.alert_threshold,
-        trade_size_usdt=args.trade_size_usdt,
-        slippage_model=args.slippage_model,
-        slippage_bps=args.slippage_bps,
-        max_timestamp_diff_ms=args.max_timestamp_diff_ms,
-        sync_timestamp_source=args.sync_timestamp_source,
-        binance_maker_fee=binance_maker_fee,
-        binance_taker_fee=binance_taker_fee,
-        bitopro_maker_fee=bitopro_maker_fee,
-        bitopro_taker_fee=bitopro_taker_fee,
-    )
     fee_summary = (
-        f"Binance[{binance_profile}] maker/taker={config.binance_maker_fee*100:.3f}%/{config.binance_taker_fee*100:.3f}% | "
-        f"BitoPro[{bitopro_profile}] maker/taker={config.bitopro_maker_fee*100:.3f}%/{config.bitopro_taker_fee*100:.3f}% | "
-        f"sync_ts={config.sync_timestamp_source} | slip={config.slippage_model}"
+        f"Binance[{binance_profile}] maker/taker={binance_maker_fee*100:.3f}%/{binance_taker_fee*100:.3f}% | "
+        f"BitoPro[{bitopro_profile}] maker/taker={bitopro_maker_fee*100:.3f}%/{bitopro_taker_fee*100:.3f}% | "
+        f"sync_ts={args.sync_timestamp_source} | slip={args.slippage_model}"
         + (f"(depth={args.orderbook_depth})" if args.slippage_model == "orderbook" else "")
-    )
-    assumptions_summary = (
-        f"one-order size={config.trade_size_usdt:.2f} USDT | "
-        "all PnL in USDT | "
-        "ADA path: buy ADA/USDT@Binance -> sell ADA/USDT@BitoPro | "
-        "USDT path: Binance USDT/FDUSD benchmark vs BitoPro USDT market round-trip | "
-        "net = edge - buy_fee - sell_fee - slip"
     )
 
     client = ExchangeClient(
@@ -98,10 +81,35 @@ async def run_monitor(args: argparse.Namespace) -> None:
         timeout_ms=args.timeout_ms,
         include_orderbook=args.slippage_model == "orderbook",
         orderbook_depth=args.orderbook_depth,
+        symbols=requested_symbols,
     )
-    reporter = UiReporter(enable_color=not args.no_color)
+    reporter = UiReporter(enable_color=not args.no_color, top_n=args.top_n)
 
     await client.init()
+    if not client.active_bases:
+        raise RuntimeError("no common Binance/BitoPro * /USDT symbols found for requested --symbols")
+
+    config = MonitorConfig(
+        alert_threshold_pct=args.alert_threshold,
+        trade_size_usdt=args.trade_size_usdt,
+        slippage_model=args.slippage_model,
+        slippage_bps=args.slippage_bps,
+        max_timestamp_diff_ms=args.max_timestamp_diff_ms,
+        sync_timestamp_source=args.sync_timestamp_source,
+        symbols=client.active_bases,
+        binance_maker_fee=binance_maker_fee,
+        binance_taker_fee=binance_taker_fee,
+        bitopro_maker_fee=bitopro_maker_fee,
+        bitopro_taker_fee=bitopro_taker_fee,
+    )
+    assumptions_summary = (
+        f"one-order size={config.trade_size_usdt:.2f} USDT | "
+        f"symbols={','.join(config.symbols)} | "
+        "all PnL in USDT | "
+        "path: buy <BASE>/USDT@Binance -> sell <BASE>/USDT@BitoPro | "
+        "ranking: NET(%) desc | "
+        "net = edge - buy_fee - sell_fee - slip"
+    )
 
     try:
         while True:

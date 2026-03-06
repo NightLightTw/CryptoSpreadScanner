@@ -7,7 +7,7 @@ from fee_profiles import BINANCE_SPOT_VIP_TIERS, BITOPRO_SPOT_VIP_TIERS
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Real-time Binance -> BitoPro premium monitor (ADA + USDT)."
+        description="Real-time Binance -> BitoPro premium monitor (multi-symbol, USDT-denominated)."
     )
     parser.add_argument("--poll-interval", type=float, default=1.0)
     parser.add_argument("--alert-threshold", type=float, default=0.2)
@@ -26,6 +26,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--slippage-model", choices=["fixed", "orderbook"], default="fixed")
     parser.add_argument("--slippage-bps", type=float, default=2.0)
     parser.add_argument("--orderbook-depth", type=int, default=20)
+    parser.add_argument(
+        "--symbols",
+        type=str,
+        default="ADA,BTC,ETH,SOL,XRP,DOGE,TRX,LINK,AVAX,DOT",
+        help="Comma-separated base symbols to monitor. Example: ADA,BTC,ETH",
+    )
+    parser.add_argument("--top-n", type=int, default=0, help="Show top N ranked rows (0 means show all).")
     parser.add_argument("--max-timestamp-diff-ms", type=int, default=1500)
     parser.add_argument("--sync-timestamp-source", choices=["received", "exchange"], default="received")
     parser.add_argument("--retries", type=int, default=2)

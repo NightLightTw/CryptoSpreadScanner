@@ -3,9 +3,22 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Sequence, Tuple
 
 from pricing_engine import Level, Quote
+
+DEFAULT_BASES: Tuple[str, ...] = (
+    "ADA",
+    "BTC",
+    "ETH",
+    "SOL",
+    "XRP",
+    "DOGE",
+    "TRX",
+    "LINK",
+    "AVAX",
+    "DOT",
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +37,7 @@ class ExchangeClient:
         stale_after_failures: int = 1,
         include_orderbook: bool = False,
         orderbook_depth: int = 20,
+        symbols: Sequence[str] | None = None,
     ) -> None:
         self._retries = retries
         self._retry_delay_sec = retry_delay_sec
@@ -31,10 +45,12 @@ class ExchangeClient:
         self._stale_after_failures = stale_after_failures
         self._include_orderbook = include_orderbook
         self._orderbook_depth = orderbook_depth
+        self._requested_bases = tuple((symbols or DEFAULT_BASES))
 
         self._exchanges: Dict[str, object] = {}
         self._last_good_quotes: Dict[str, Quote] = {}
         self._error_counts: Dict[str, int] = {}
+        self._active_bases: Tuple[str, ...] = tuple()
 
     async def init(self) -> None:
         try:
@@ -52,6 +68,7 @@ class ExchangeClient:
         )
 
         await asyncio.gather(*(ex.load_markets() for ex in self._exchanges.values()))
+        self._active_bases = self._resolve_active_bases()
 
     async def close(self) -> None:
         await asyncio.gather(*(ex.close() for ex in self._exchanges.values()), return_exceptions=True)
@@ -60,12 +77,38 @@ class ExchangeClient:
     def error_counts(self) -> Dict[str, int]:
         return dict(self._error_counts)
 
+    @property
+    def active_bases(self) -> Tuple[str, ...]:
+        return self._active_bases
+
+    def _resolve_active_bases(self) -> Tuple[str, ...]:
+        binance = self._exchanges["binance"]
+        bitopro = self._exchanges["bitopro"]
+        out = []
+        for raw in self._requested_bases:
+            base = raw.upper().strip()
+            if not base:
+                continue
+            symbol = f"{base}/USDT"
+            if self._symbol_supported(binance, symbol) and self._symbol_supported(bitopro, symbol):
+                out.append(base)
+        return tuple(dict.fromkeys(out))
+
+    def _symbol_supported(self, exchange: object, symbol: str) -> bool:
+        markets = getattr(exchange, "markets", {})
+        if symbol in markets:
+            return True
+        if "/" not in symbol:
+            return False
+        base, quote = symbol.split("/", 1)
+        inverse = f"{quote}/{base}"
+        return inverse in markets
+
     async def fetch_snapshot(self) -> Dict[str, Quote]:
         requests = [
-            QuoteRequest("binance", "ADA/USDT"),
-            QuoteRequest("binance", "USDT/FDUSD"),
-            QuoteRequest("bitopro", "ADA/USDT"),
-            QuoteRequest("bitopro", "USDT/TWD"),
+            QuoteRequest("binance", f"{base}/USDT") for base in self._active_bases
+        ] + [
+            QuoteRequest("bitopro", f"{base}/USDT") for base in self._active_bases
         ]
 
         tasks = [self._fetch_quote(req) for req in requests]
