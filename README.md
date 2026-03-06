@@ -1,4 +1,4 @@
-# Binance -> BitoPro Premium Monitor
+# CryptoSpreadScanner
 
 Real-time CLI monitor for Binance buy vs BitoPro sell profitability (multi-symbol), based on `ccxt` and `asyncio`.
 

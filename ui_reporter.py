@@ -29,7 +29,7 @@ class UiReporter:
         print("\033[2J\033[H", end="")
 
         now = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        print(f"CCXT Binance -> BitoPro Premium Monitor | {now}")
+        print(f"CryptoSpreadScanner | {now}")
         print(f"Alert threshold: {alert_threshold_pct:.3f}%")
         if fee_summary:
             print(f"Fee profile: {fee_summary}")

@@ -1,7 +1,7 @@
 # Project Charter
 
 ## Project
-Binance -> BitoPro Premium Monitor (ADA + USDT)
+CryptoSpreadScanner (multi-symbol USDT pairs)
 
 ## Goal
 Provide real-time, decision-support monitoring for potential premium/arbitrage opportunities:

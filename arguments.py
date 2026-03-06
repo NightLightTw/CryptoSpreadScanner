@@ -7,7 +7,7 @@ from fee_profiles import BINANCE_SPOT_VIP_TIERS, BITOPRO_SPOT_VIP_TIERS
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Real-time Binance -> BitoPro premium monitor (multi-symbol, USDT-denominated)."
+        description="CryptoSpreadScanner: real-time Binance -> BitoPro spread monitor (multi-symbol, USDT-denominated)."
     )
     parser.add_argument("--poll-interval", type=float, default=1.0)
     parser.add_argument("--alert-threshold", type=float, default=0.2)
