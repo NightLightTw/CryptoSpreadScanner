@@ -23,6 +23,7 @@ class UiReporter:
         error_counts: Dict[str, int],
         alert_threshold_pct: float,
         fee_summary: str = "",
+        assumptions_summary: str = "",
     ) -> None:
         print("\033[2J\033[H", end="")
 
@@ -31,6 +32,8 @@ class UiReporter:
         print(f"Alert threshold: {alert_threshold_pct:.3f}%")
         if fee_summary:
             print(f"Fee profile: {fee_summary}")
+        if assumptions_summary:
+            print(f"Assumptions: {assumptions_summary}")
         print()
 
         self._render_quotes(quotes, error_counts)
@@ -56,34 +59,42 @@ class UiReporter:
 
     def _render_results(self, results: Dict[str, StrategyResult]) -> None:
         print("Strategy Results")
-        print("-" * 110)
+        print("Columns: EDGE=REV-COST, FEES=buy_fee+sell_fee, SLIP=slippage deduction")
+        print("-" * 160)
         print(
-            f"{'STRATEGY':<12} {'STATUS':<12} {'COST(TWD)':>14} {'REV(TWD)':>14} "
-            f"{'NET(TWD)':>14} {'NET(%)':>10} {'ALERT':>8}"
+            f"{'STRATEGY':<12} {'STATUS':<12} {'COST(TWD)':>12} {'REV(TWD)':>12} "
+            f"{'EDGE(TWD)':>12} {'FEES(TWD)':>12} {'SLIP(TWD)':>12} "
+            f"{'NET(TWD)':>12} {'NET(%)':>10} {'ALERT':>8}"
         )
-        print("-" * 110)
+        print("-" * 160)
 
         for key in sorted(results.keys()):
             r = results[key]
-            status = r.status
-            net_pct_str = f"{r.net_profit_pct:>9.4f}"
+            status_cell = f"{r.status:<12}"
+            net_pct_cell = f"{r.net_profit_pct:>10.4f}"
+            fees_total = r.buy_fee_twd + r.sell_fee_twd
 
             if self._enable_color:
                 if r.status == "ok":
-                    status = self._color(status, self.GREEN)
+                    status_cell = self._color(status_cell, self.GREEN)
                 elif r.status in {"stale", "out_of_sync"}:
-                    status = self._color(status, self.YELLOW)
+                    status_cell = self._color(status_cell, self.YELLOW)
                 else:
-                    status = self._color(status, self.RED)
+                    status_cell = self._color(status_cell, self.RED)
 
                 if r.net_profit_pct >= 0:
-                    net_pct_str = self._color(net_pct_str, self.GREEN)
+                    net_pct_cell = self._color(net_pct_cell, self.GREEN)
                 else:
-                    net_pct_str = self._color(net_pct_str, self.RED)
+                    net_pct_cell = self._color(net_pct_cell, self.RED)
 
             print(
-                f"{r.name:<12} {status:<12} {r.cost_twd:>14.4f} {r.revenue_twd:>14.4f} "
-                f"{r.net_profit_twd:>14.4f} {net_pct_str:>10} {str(r.alert):>8}"
+                f"{r.name:<12} {status_cell} {r.cost_twd:>12.4f} {r.revenue_twd:>12.4f} "
+                f"{r.gross_edge_twd:>12.4f} {fees_total:>12.4f} {r.slippage_twd:>12.4f} "
+                f"{r.net_profit_twd:>12.4f} {net_pct_cell} {str(r.alert):>8}"
+            )
+            print(
+                f"  breakdown: buy_fee={r.buy_fee_twd:.4f} sell_fee={r.sell_fee_twd:.4f} "
+                f"formula: net=edge-fees-slip"
             )
             if r.reason:
                 print(f"  reason: {r.reason}")

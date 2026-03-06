@@ -38,12 +38,20 @@ VIP example:
 python main.py --binance-vip 9 --use-bnb-discount --bitopro-vip 6 --use-bito-discount
 ```
 
+Orderbook slippage example:
+
+```bash
+python main.py --slippage-model orderbook --orderbook-depth 20
+```
+
 ## CLI arguments
 
 - `--poll-interval` (default: `1.0`)
 - `--alert-threshold` (default: `0.2`, percent)
 - `--trade-size-usdt` (default: `1000.0`)
 - `--slippage-bps` (default: `2.0`)
+- `--slippage-model` (default: `fixed`, options: `fixed` or `orderbook`)
+- `--orderbook-depth` (default: `20`, used when `--slippage-model orderbook`)
 - `--max-timestamp-diff-ms` (default: `1500`)
 - `--sync-timestamp-source` (default: `received`, options: `received` or `exchange`)
 - `--retries` (default: `2`)
@@ -69,6 +77,8 @@ python main.py --binance-vip 9 --use-bnb-discount --bitopro-vip 6 --use-bito-dis
 - `USDT/FDUSD` is treated as a USD-peg approximation.
 - If a quote request fails, the monitor keeps running and marks stale/error states.
 - It calculates both fee scenarios simultaneously: `*_TAKER` and `*_MAKER`.
+- `fixed` slippage model uses `--slippage-bps` as a constant deduction.
+- `orderbook` slippage model simulates VWAP from live depth and does not apply additional fixed bps deduction.
 - Out-of-sync detection defaults to local receive timestamps (`received`) to reduce false positives caused by cross-exchange clock differences.
 - VIP tiers are maintained in [fee_profiles.py](/Users/zhangzizhong/Documents/bitopro_premium_monitor/fee_profiles.py).
 - BitoPro tier data source: [BitoPro public fees endpoint](https://www.bitopro.com/ns-api/v3/provisioning/limitations-and-fees).
@@ -76,6 +86,14 @@ python main.py --binance-vip 9 --use-bnb-discount --bitopro-vip 6 --use-bito-dis
 - On each startup (unless `--skip-fee-check`), the monitor runs:
   - BitoPro: live API consistency check against local VIP table.
   - Binance: official fee page reachability check (full auto-parse may be blocked by anti-bot challenge).
+
+## One-order Assumptions
+
+- One order size is defined by `--trade-size-usdt` (default `1000` USDT).
+- ADA path: Buy `ADA/USDT` on Binance, then sell `ADA/TWD` on BitoPro.
+- USDT path: Use Binance `USDT/FDUSD` as benchmark, then sell `USDT/TWD` on BitoPro.
+- Net formula: `net = edge - buy_fee - sell_fee - slip`.
+- In `orderbook` mode, slippage is embedded in VWAP `COST/REV`; extra fixed slip deduction is `0`.
 
 ## Tests
 

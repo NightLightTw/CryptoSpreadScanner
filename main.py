@@ -69,6 +69,7 @@ async def run_monitor(args: argparse.Namespace) -> None:
     config = MonitorConfig(
         alert_threshold_pct=args.alert_threshold,
         trade_size_usdt=args.trade_size_usdt,
+        slippage_model=args.slippage_model,
         slippage_bps=args.slippage_bps,
         max_timestamp_diff_ms=args.max_timestamp_diff_ms,
         sync_timestamp_source=args.sync_timestamp_source,
@@ -80,13 +81,22 @@ async def run_monitor(args: argparse.Namespace) -> None:
     fee_summary = (
         f"Binance[{binance_profile}] maker/taker={config.binance_maker_fee*100:.3f}%/{config.binance_taker_fee*100:.3f}% | "
         f"BitoPro[{bitopro_profile}] maker/taker={config.bitopro_maker_fee*100:.3f}%/{config.bitopro_taker_fee*100:.3f}% | "
-        f"sync_ts={config.sync_timestamp_source}"
+        f"sync_ts={config.sync_timestamp_source} | slip={config.slippage_model}"
+        + (f"(depth={args.orderbook_depth})" if args.slippage_model == "orderbook" else "")
+    )
+    assumptions_summary = (
+        f"one-order size={config.trade_size_usdt:.2f} USDT | "
+        "ADA path: buy ADA/USDT@Binance -> sell ADA/TWD@BitoPro | "
+        "USDT path: Binance USDT/FDUSD benchmark -> sell USDT/TWD@BitoPro | "
+        "net = edge - buy_fee - sell_fee - slip"
     )
 
     client = ExchangeClient(
         retries=args.retries,
         retry_delay_sec=args.retry_delay_sec,
         timeout_ms=args.timeout_ms,
+        include_orderbook=args.slippage_model == "orderbook",
+        orderbook_depth=args.orderbook_depth,
     )
     reporter = UiReporter(enable_color=not args.no_color)
 
@@ -104,6 +114,7 @@ async def run_monitor(args: argparse.Namespace) -> None:
                 error_counts=client.error_counts,
                 alert_threshold_pct=config.alert_threshold_pct,
                 fee_summary=fee_summary,
+                assumptions_summary=assumptions_summary,
             )
 
             elapsed = time.monotonic() - started

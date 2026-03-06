@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, Tuple
 
-from pricing_engine import Quote
+from pricing_engine import Level, Quote
 
 
 @dataclass(frozen=True)
@@ -22,11 +22,15 @@ class ExchangeClient:
         retry_delay_sec: float = 0.2,
         timeout_ms: int = 10_000,
         stale_after_failures: int = 1,
+        include_orderbook: bool = False,
+        orderbook_depth: int = 20,
     ) -> None:
         self._retries = retries
         self._retry_delay_sec = retry_delay_sec
         self._timeout_ms = timeout_ms
         self._stale_after_failures = stale_after_failures
+        self._include_orderbook = include_orderbook
+        self._orderbook_depth = orderbook_depth
 
         self._exchanges: Dict[str, object] = {}
         self._last_good_quotes: Dict[str, Quote] = {}
@@ -76,14 +80,11 @@ class ExchangeClient:
             try:
                 exchange = self._exchanges[req.exchange]
                 actual_symbol, invert = self._resolve_symbol(exchange, req.symbol)
-                bid, ask, ts = await self._fetch_best_bid_ask(exchange, actual_symbol)
+                bid, ask, ts, bids, asks = await self._fetch_market_data(exchange, actual_symbol)
                 recv_ts = int(time.time() * 1000)
 
                 if invert:
-                    if bid <= 0 or ask <= 0:
-                        raise ValueError("cannot invert non-positive bid/ask")
-                    # If we fetched A/B but need B/A, invert and swap sides.
-                    bid, ask = 1.0 / ask, 1.0 / bid
+                    bid, ask, bids, asks = self._invert_quote_and_orderbook(bid=bid, ask=ask, bids=bids, asks=asks)
 
                 quote = Quote(
                     exchange=req.exchange,
@@ -92,6 +93,8 @@ class ExchangeClient:
                     ask=ask,
                     timestamp_ms=ts,
                     received_timestamp_ms=recv_ts,
+                    bids=bids,
+                    asks=asks,
                     stale=False,
                     error=None,
                 )
@@ -113,6 +116,8 @@ class ExchangeClient:
                         ask=previous.ask,
                         timestamp_ms=previous.timestamp_ms,
                         received_timestamp_ms=int(time.time() * 1000),
+                        bids=previous.bids,
+                        asks=previous.asks,
                         stale=True,
                         error=None,
                     )
@@ -140,22 +145,59 @@ class ExchangeClient:
             return inverse, True
         raise ValueError(f"symbol not found in exchange markets: {symbol}")
 
-    async def _fetch_best_bid_ask(self, exchange: object, symbol: str) -> Tuple[float, float, int]:
+    async def _fetch_market_data(self, exchange: object, symbol: str) -> Tuple[float, float, int, Tuple[Level, ...], Tuple[Level, ...]]:
         ticker = await exchange.fetch_ticker(symbol)
         ts = int(ticker.get("timestamp") or (time.time() * 1000))
         bid = ticker.get("bid")
         ask = ticker.get("ask")
-        if bid is not None and ask is not None:
-            return float(bid), float(ask), ts
 
-        # Some exchanges (e.g. BitoPro) may return null bid/ask on fetch_ticker.
-        order_book = await exchange.fetch_order_book(symbol, limit=5)
-        bids = order_book.get("bids") or []
-        asks = order_book.get("asks") or []
-        if not bids or not asks:
-            raise ValueError("order book missing bids or asks")
+        bids: Tuple[Level, ...] = tuple()
+        asks: Tuple[Level, ...] = tuple()
+        need_orderbook = self._include_orderbook or bid is None or ask is None
+        if need_orderbook:
+            order_book = await exchange.fetch_order_book(symbol, limit=self._orderbook_depth)
+            bids = self._normalize_levels(order_book.get("bids") or [], self._orderbook_depth)
+            asks = self._normalize_levels(order_book.get("asks") or [], self._orderbook_depth)
+            ts = int(order_book.get("timestamp") or ts)
 
-        best_bid = float(bids[0][0])
-        best_ask = float(asks[0][0])
-        ob_ts = int(order_book.get("timestamp") or ts)
-        return best_bid, best_ask, ob_ts
+            if (bid is None or ask is None) and bids and asks:
+                bid = bids[0][0]
+                ask = asks[0][0]
+
+        if bid is None or ask is None:
+            raise ValueError("ticker/orderbook missing bid or ask")
+
+        return float(bid), float(ask), ts, bids, asks
+
+    def _normalize_levels(self, raw_levels: list, depth: int) -> Tuple[Level, ...]:
+        out = []
+        for level in raw_levels[:depth]:
+            if not isinstance(level, (list, tuple)) or len(level) < 2:
+                continue
+            price = float(level[0])
+            qty = float(level[1])
+            if price <= 0 or qty <= 0:
+                continue
+            out.append((price, qty))
+        return tuple(out)
+
+    def _invert_quote_and_orderbook(
+        self,
+        *,
+        bid: float,
+        ask: float,
+        bids: Tuple[Level, ...],
+        asks: Tuple[Level, ...],
+    ) -> Tuple[float, float, Tuple[Level, ...], Tuple[Level, ...]]:
+        if bid <= 0 or ask <= 0:
+            raise ValueError("cannot invert non-positive bid/ask")
+
+        inverted_bid = 1.0 / ask
+        inverted_ask = 1.0 / bid
+
+        # Inverse orderbook transform:
+        # requested bids <- inverse asks, requested asks <- inverse bids
+        inv_bids = tuple((1.0 / p, p * q) for p, q in asks if p > 0 and q > 0)
+        inv_asks = tuple((1.0 / p, p * q) for p, q in bids if p > 0 and q > 0)
+
+        return inverted_bid, inverted_ask, inv_bids, inv_asks

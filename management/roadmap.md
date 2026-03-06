@@ -9,6 +9,7 @@
 - `--once` snapshot mode for diagnostics
 - Error summary row in UI (last exception by symbol)
 - CSV logging mode for historical analysis
+- Order-book slippage model (`--slippage-model fixed|orderbook`) with depth-based VWAP estimation
 
 ## Later (v2)
 - Web dashboard

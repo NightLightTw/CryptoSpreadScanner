@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, Optional
+from dataclasses import dataclass, field
+from typing import Dict, Optional, Sequence, Tuple
+
+Level = Tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -12,6 +14,8 @@ class Quote:
     ask: Optional[float]
     timestamp_ms: int
     received_timestamp_ms: int = 0
+    bids: Tuple[Level, ...] = field(default_factory=tuple)
+    asks: Tuple[Level, ...] = field(default_factory=tuple)
     stale: bool = False
     error: Optional[str] = None
 
@@ -21,6 +25,7 @@ class MonitorConfig:
     alert_threshold_pct: float = 0.2
     trade_size_usdt: float = 1000.0
     slippage_bps: float = 2.0
+    slippage_model: str = "fixed"  # "fixed" | "orderbook"
     max_timestamp_diff_ms: int = 1500
     sync_timestamp_source: str = "received"  # "received" | "exchange"
 
@@ -40,6 +45,10 @@ class StrategyResult:
     reason: str
     cost_twd: float
     revenue_twd: float
+    gross_edge_twd: float
+    buy_fee_twd: float
+    sell_fee_twd: float
+    slippage_twd: float
     net_profit_twd: float
     net_profit_pct: float
     threshold_pct: float
@@ -60,6 +69,10 @@ def _invalid_result(name: str, reason: str, threshold_pct: float) -> StrategyRes
         reason=reason,
         cost_twd=0.0,
         revenue_twd=0.0,
+        gross_edge_twd=0.0,
+        buy_fee_twd=0.0,
+        sell_fee_twd=0.0,
+        slippage_twd=0.0,
         net_profit_twd=0.0,
         net_profit_pct=0.0,
         threshold_pct=threshold_pct,
@@ -106,9 +119,17 @@ def _build_result(
     stale: bool,
     out_of_sync: bool,
     max_timestamp_diff_ms: int,
+    slippage_cost_override: Optional[float] = None,
 ) -> StrategyResult:
-    slippage_cost = cost_twd * (slippage_bps / 10_000.0)
-    net_profit_twd = (revenue_twd * (1.0 - sell_fee)) - (cost_twd * (1.0 + buy_fee)) - slippage_cost
+    slippage_cost = (
+        slippage_cost_override
+        if slippage_cost_override is not None
+        else cost_twd * (slippage_bps / 10_000.0)
+    )
+    gross_edge_twd = revenue_twd - cost_twd
+    buy_fee_twd = cost_twd * buy_fee
+    sell_fee_twd = revenue_twd * sell_fee
+    net_profit_twd = gross_edge_twd - buy_fee_twd - sell_fee_twd - slippage_cost
     net_profit_pct = (net_profit_twd / cost_twd) * 100.0 if cost_twd > 0 else 0.0
 
     status = "ok"
@@ -128,6 +149,10 @@ def _build_result(
         reason=reason,
         cost_twd=cost_twd,
         revenue_twd=revenue_twd,
+        gross_edge_twd=gross_edge_twd,
+        buy_fee_twd=buy_fee_twd,
+        sell_fee_twd=sell_fee_twd,
+        slippage_twd=slippage_cost,
         net_profit_twd=net_profit_twd,
         net_profit_pct=net_profit_pct,
         threshold_pct=threshold_pct,
@@ -135,7 +160,179 @@ def _build_result(
     )
 
 
-def _evaluate_ada_core(
+def _simulate_buy_with_budget(asks: Sequence[Level], budget_quote: float) -> Optional[Tuple[float, float]]:
+    if budget_quote <= 0:
+        return None
+    remaining = budget_quote
+    acquired_base = 0.0
+    spent_quote = 0.0
+
+    for price, qty_base in asks:
+        if remaining <= 0:
+            break
+        if price <= 0 or qty_base <= 0:
+            continue
+        level_quote = price * qty_base
+        take_quote = min(level_quote, remaining)
+        acquired_base += take_quote / price
+        spent_quote += take_quote
+        remaining -= take_quote
+
+    if acquired_base <= 0 or remaining > 1e-9:
+        return None
+    avg_price = spent_quote / acquired_base
+    return acquired_base, avg_price
+
+
+def _simulate_buy_base(asks: Sequence[Level], qty_base: float) -> Optional[Tuple[float, float]]:
+    if qty_base <= 0:
+        return None
+    remaining = qty_base
+    spent_quote = 0.0
+
+    for price, level_qty in asks:
+        if remaining <= 0:
+            break
+        if price <= 0 or level_qty <= 0:
+            continue
+        take_base = min(level_qty, remaining)
+        spent_quote += take_base * price
+        remaining -= take_base
+
+    if remaining > 1e-9:
+        return None
+    avg_price = spent_quote / qty_base
+    return spent_quote, avg_price
+
+
+def _simulate_sell_base(bids: Sequence[Level], qty_base: float) -> Optional[Tuple[float, float]]:
+    if qty_base <= 0:
+        return None
+    remaining = qty_base
+    got_quote = 0.0
+
+    for price, level_qty in bids:
+        if remaining <= 0:
+            break
+        if price <= 0 or level_qty <= 0:
+            continue
+        take_base = min(level_qty, remaining)
+        got_quote += take_base * price
+        remaining -= take_base
+
+    if remaining > 1e-9:
+        return None
+    avg_price = got_quote / qty_base
+    return got_quote, avg_price
+
+
+def _evaluate_ada_orderbook(
+    *,
+    strategy_name: str,
+    binance_ada_usdt: Quote,
+    bitopro_ada_twd: Quote,
+    bitopro_usdt_twd: Quote,
+    config: MonitorConfig,
+    scenario: FeeScenario,
+) -> StrategyResult:
+    if not binance_ada_usdt.asks or not bitopro_ada_twd.bids or not bitopro_usdt_twd.asks:
+        return _invalid_result(strategy_name, "orderbook depth missing for one or more symbols", config.alert_threshold_pct)
+
+    buy_ada = _simulate_buy_with_budget(binance_ada_usdt.asks, config.trade_size_usdt)
+    if buy_ada is None:
+        return _invalid_result(strategy_name, "insufficient Binance ADA/USDT ask depth", config.alert_threshold_pct)
+    qty_ada, avg_buy_ada_usdt = buy_ada
+
+    usdt_to_twd = _simulate_buy_base(bitopro_usdt_twd.asks, config.trade_size_usdt)
+    if usdt_to_twd is None:
+        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
+    _, avg_usdt_twd_ask = usdt_to_twd
+
+    sell_ada = _simulate_sell_base(bitopro_ada_twd.bids, qty_ada)
+    if sell_ada is None:
+        return _invalid_result(strategy_name, "insufficient BitoPro ADA/TWD bid depth", config.alert_threshold_pct)
+    revenue_twd, _ = sell_ada
+
+    cost_twd = qty_ada * avg_buy_ada_usdt * avg_usdt_twd_ask
+
+    stale = _has_stale(binance_ada_usdt, bitopro_ada_twd, bitopro_usdt_twd)
+    out_of_sync = _is_out_of_sync(
+        config.max_timestamp_diff_ms,
+        config.sync_timestamp_source,
+        binance_ada_usdt,
+        bitopro_ada_twd,
+        bitopro_usdt_twd,
+    )
+
+    return _build_result(
+        name=strategy_name,
+        cost_twd=cost_twd,
+        revenue_twd=revenue_twd,
+        threshold_pct=config.alert_threshold_pct,
+        buy_fee=scenario.buy_fee,
+        sell_fee=scenario.sell_fee,
+        slippage_bps=config.slippage_bps,
+        stale=stale,
+        out_of_sync=out_of_sync,
+        max_timestamp_diff_ms=config.max_timestamp_diff_ms,
+        slippage_cost_override=0.0,
+    )
+
+
+def _evaluate_usdt_orderbook(
+    *,
+    strategy_name: str,
+    binance_usdt_fdusd: Quote,
+    bitopro_usdt_twd: Quote,
+    config: MonitorConfig,
+    scenario: FeeScenario,
+) -> StrategyResult:
+    if not binance_usdt_fdusd.asks or not bitopro_usdt_twd.asks or not bitopro_usdt_twd.bids:
+        return _invalid_result(strategy_name, "orderbook depth missing for one or more symbols", config.alert_threshold_pct)
+
+    qty_usdt = config.trade_size_usdt
+    buy_usdt_binance = _simulate_buy_base(binance_usdt_fdusd.asks, qty_usdt)
+    if buy_usdt_binance is None:
+        return _invalid_result(strategy_name, "insufficient Binance USDT/FDUSD ask depth", config.alert_threshold_pct)
+    _, avg_usdt_fdusd_ask = buy_usdt_binance
+
+    cost_fdusd = qty_usdt * avg_usdt_fdusd_ask
+    usdt_to_twd = _simulate_buy_base(bitopro_usdt_twd.asks, cost_fdusd)
+    if usdt_to_twd is None:
+        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
+    _, avg_usdt_twd_ask = usdt_to_twd
+
+    sell_usdt = _simulate_sell_base(bitopro_usdt_twd.bids, qty_usdt)
+    if sell_usdt is None:
+        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD bid depth", config.alert_threshold_pct)
+    revenue_twd, _ = sell_usdt
+
+    cost_twd = qty_usdt * avg_usdt_fdusd_ask * avg_usdt_twd_ask
+
+    stale = _has_stale(binance_usdt_fdusd, bitopro_usdt_twd)
+    out_of_sync = _is_out_of_sync(
+        config.max_timestamp_diff_ms,
+        config.sync_timestamp_source,
+        binance_usdt_fdusd,
+        bitopro_usdt_twd,
+    )
+
+    return _build_result(
+        name=strategy_name,
+        cost_twd=cost_twd,
+        revenue_twd=revenue_twd,
+        threshold_pct=config.alert_threshold_pct,
+        buy_fee=scenario.buy_fee,
+        sell_fee=scenario.sell_fee,
+        slippage_bps=config.slippage_bps,
+        stale=stale,
+        out_of_sync=out_of_sync,
+        max_timestamp_diff_ms=config.max_timestamp_diff_ms,
+        slippage_cost_override=0.0,
+    )
+
+
+def _evaluate_ada_fixed(
     *,
     strategy_name: str,
     binance_ada_usdt: Quote,
@@ -182,7 +379,7 @@ def _evaluate_ada_core(
     )
 
 
-def _evaluate_usdt_core(
+def _evaluate_usdt_fixed(
     *,
     strategy_name: str,
     binance_usdt_fdusd: Quote,
@@ -224,6 +421,59 @@ def _evaluate_usdt_core(
         stale=stale,
         out_of_sync=out_of_sync,
         max_timestamp_diff_ms=config.max_timestamp_diff_ms,
+    )
+
+
+def _evaluate_ada_core(
+    *,
+    strategy_name: str,
+    binance_ada_usdt: Quote,
+    bitopro_ada_twd: Quote,
+    bitopro_usdt_twd: Quote,
+    config: MonitorConfig,
+    scenario: FeeScenario,
+) -> StrategyResult:
+    if config.slippage_model == "orderbook":
+        return _evaluate_ada_orderbook(
+            strategy_name=strategy_name,
+            binance_ada_usdt=binance_ada_usdt,
+            bitopro_ada_twd=bitopro_ada_twd,
+            bitopro_usdt_twd=bitopro_usdt_twd,
+            config=config,
+            scenario=scenario,
+        )
+    return _evaluate_ada_fixed(
+        strategy_name=strategy_name,
+        binance_ada_usdt=binance_ada_usdt,
+        bitopro_ada_twd=bitopro_ada_twd,
+        bitopro_usdt_twd=bitopro_usdt_twd,
+        config=config,
+        scenario=scenario,
+    )
+
+
+def _evaluate_usdt_core(
+    *,
+    strategy_name: str,
+    binance_usdt_fdusd: Quote,
+    bitopro_usdt_twd: Quote,
+    config: MonitorConfig,
+    scenario: FeeScenario,
+) -> StrategyResult:
+    if config.slippage_model == "orderbook":
+        return _evaluate_usdt_orderbook(
+            strategy_name=strategy_name,
+            binance_usdt_fdusd=binance_usdt_fdusd,
+            bitopro_usdt_twd=bitopro_usdt_twd,
+            config=config,
+            scenario=scenario,
+        )
+    return _evaluate_usdt_fixed(
+        strategy_name=strategy_name,
+        binance_usdt_fdusd=binance_usdt_fdusd,
+        bitopro_usdt_twd=bitopro_usdt_twd,
+        config=config,
+        scenario=scenario,
     )
 
 

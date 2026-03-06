@@ -142,3 +142,97 @@ def test_received_timestamp_sync_avoids_false_out_of_sync() -> None:
         config=cfg,
     )
     assert result.status == "ok"
+
+
+def test_orderbook_model_uses_depth_and_ignores_fixed_slippage_bps() -> None:
+    cfg = MonitorConfig(
+        alert_threshold_pct=0.2,
+        trade_size_usdt=1000.0,
+        slippage_model="orderbook",
+        slippage_bps=100.0,  # should be ignored in orderbook model
+        max_timestamp_diff_ms=1500,
+        sync_timestamp_source="received",
+        binance_taker_fee=0.0,
+        bitopro_taker_fee=0.0,
+    )
+    quotes = {
+        "binance:ADA/USDT": Quote(
+            exchange="binance",
+            symbol="ADA/USDT",
+            bid=0.5,
+            ask=0.5,
+            timestamp_ms=1000,
+            received_timestamp_ms=1000,
+            asks=((0.5, 2000.0),),
+        ),
+        "binance:USDT/FDUSD": Quote(
+            exchange="binance",
+            symbol="USDT/FDUSD",
+            bid=1.0,
+            ask=1.0,
+            timestamp_ms=1000,
+            received_timestamp_ms=1000,
+            asks=((1.0, 5000.0),),
+        ),
+        "bitopro:ADA/TWD": Quote(
+            exchange="bitopro",
+            symbol="ADA/TWD",
+            bid=16.7,
+            ask=16.8,
+            timestamp_ms=1000,
+            received_timestamp_ms=1000,
+            bids=((16.7, 5000.0),),
+        ),
+        "bitopro:USDT/TWD": Quote(
+            exchange="bitopro",
+            symbol="USDT/TWD",
+            bid=33.2,
+            ask=33.0,
+            timestamp_ms=1000,
+            received_timestamp_ms=1000,
+            bids=((33.2, 5000.0),),
+            asks=((33.0, 5000.0),),
+        ),
+    }
+
+    results = evaluate_all(quotes, cfg)
+    assert results["ADA_TAKER"].status == "ok"
+    assert results["USDT_TAKER"].status == "ok"
+    assert results["ADA_TAKER"].net_profit_pct > 0
+
+
+def test_orderbook_model_returns_invalid_when_depth_insufficient() -> None:
+    cfg = MonitorConfig(
+        alert_threshold_pct=0.2,
+        trade_size_usdt=1000.0,
+        slippage_model="orderbook",
+        max_timestamp_diff_ms=1500,
+    )
+    result = evaluate_ada_strategy(
+        binance_ada_usdt=Quote(
+            exchange="binance",
+            symbol="ADA/USDT",
+            bid=0.5,
+            ask=0.5,
+            timestamp_ms=1000,
+            asks=((0.5, 100.0),),  # insufficient depth for 1000 USDT budget
+        ),
+        bitopro_ada_twd=Quote(
+            exchange="bitopro",
+            symbol="ADA/TWD",
+            bid=16.7,
+            ask=16.8,
+            timestamp_ms=1000,
+            bids=((16.7, 10000.0),),
+        ),
+        bitopro_usdt_twd=Quote(
+            exchange="bitopro",
+            symbol="USDT/TWD",
+            bid=33.2,
+            ask=33.0,
+            timestamp_ms=1000,
+            asks=((33.0, 10000.0),),
+        ),
+        config=cfg,
+    )
+    assert result.status == "invalid"
