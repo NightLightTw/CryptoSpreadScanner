@@ -230,12 +230,12 @@ def _evaluate_ada_orderbook(
     *,
     strategy_name: str,
     binance_ada_usdt: Quote,
-    bitopro_ada_twd: Quote,
+    bitopro_ada_usdt: Quote,
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
 ) -> StrategyResult:
-    if not binance_ada_usdt.asks or not bitopro_ada_twd.bids or not bitopro_usdt_twd.asks:
+    if not binance_ada_usdt.asks or not bitopro_ada_usdt.bids:
         return _invalid_result(strategy_name, "orderbook depth missing for one or more symbols", config.alert_threshold_pct)
 
     buy_ada = _simulate_buy_with_budget(binance_ada_usdt.asks, config.trade_size_usdt)
@@ -243,31 +243,24 @@ def _evaluate_ada_orderbook(
         return _invalid_result(strategy_name, "insufficient Binance ADA/USDT ask depth", config.alert_threshold_pct)
     qty_ada, avg_buy_ada_usdt = buy_ada
 
-    usdt_to_twd = _simulate_buy_base(bitopro_usdt_twd.asks, config.trade_size_usdt)
-    if usdt_to_twd is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
-    _, avg_usdt_twd_ask = usdt_to_twd
-
-    sell_ada = _simulate_sell_base(bitopro_ada_twd.bids, qty_ada)
+    sell_ada = _simulate_sell_base(bitopro_ada_usdt.bids, qty_ada)
     if sell_ada is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro ADA/TWD bid depth", config.alert_threshold_pct)
-    revenue_twd, _ = sell_ada
+        return _invalid_result(strategy_name, "insufficient BitoPro ADA/USDT bid depth", config.alert_threshold_pct)
+    revenue_usdt, _ = sell_ada
+    cost_usdt = qty_ada * avg_buy_ada_usdt
 
-    cost_twd = qty_ada * avg_buy_ada_usdt * avg_usdt_twd_ask
-
-    stale = _has_stale(binance_ada_usdt, bitopro_ada_twd, bitopro_usdt_twd)
+    stale = _has_stale(binance_ada_usdt, bitopro_ada_usdt)
     out_of_sync = _is_out_of_sync(
         config.max_timestamp_diff_ms,
         config.sync_timestamp_source,
         binance_ada_usdt,
-        bitopro_ada_twd,
-        bitopro_usdt_twd,
+        bitopro_ada_usdt,
     )
 
     return _build_result(
         name=strategy_name,
-        cost_twd=cost_twd,
-        revenue_twd=revenue_twd,
+        cost_twd=cost_usdt,
+        revenue_twd=revenue_usdt,
         threshold_pct=config.alert_threshold_pct,
         buy_fee=scenario.buy_fee,
         sell_fee=scenario.sell_fee,
@@ -296,18 +289,17 @@ def _evaluate_usdt_orderbook(
         return _invalid_result(strategy_name, "insufficient Binance USDT/FDUSD ask depth", config.alert_threshold_pct)
     _, avg_usdt_fdusd_ask = buy_usdt_binance
 
-    cost_fdusd = qty_usdt * avg_usdt_fdusd_ask
-    usdt_to_twd = _simulate_buy_base(bitopro_usdt_twd.asks, cost_fdusd)
-    if usdt_to_twd is None:
-        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
-    _, avg_usdt_twd_ask = usdt_to_twd
-
     sell_usdt = _simulate_sell_base(bitopro_usdt_twd.bids, qty_usdt)
     if sell_usdt is None:
         return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD bid depth", config.alert_threshold_pct)
-    revenue_twd, _ = sell_usdt
+    sell_twd, _ = sell_usdt
 
-    cost_twd = qty_usdt * avg_usdt_fdusd_ask * avg_usdt_twd_ask
+    rebuy_usdt = _simulate_buy_with_budget(bitopro_usdt_twd.asks, sell_twd)
+    if rebuy_usdt is None:
+        return _invalid_result(strategy_name, "insufficient BitoPro USDT/TWD ask depth", config.alert_threshold_pct)
+    revenue_usdt, _ = rebuy_usdt
+
+    cost_usdt = qty_usdt * avg_usdt_fdusd_ask
 
     stale = _has_stale(binance_usdt_fdusd, bitopro_usdt_twd)
     out_of_sync = _is_out_of_sync(
@@ -319,8 +311,8 @@ def _evaluate_usdt_orderbook(
 
     return _build_result(
         name=strategy_name,
-        cost_twd=cost_twd,
-        revenue_twd=revenue_twd,
+        cost_twd=cost_usdt,
+        revenue_twd=revenue_usdt,
         threshold_pct=config.alert_threshold_pct,
         buy_fee=scenario.buy_fee,
         sell_fee=scenario.sell_fee,
@@ -336,39 +328,34 @@ def _evaluate_ada_fixed(
     *,
     strategy_name: str,
     binance_ada_usdt: Quote,
-    bitopro_ada_twd: Quote,
+    bitopro_ada_usdt: Quote,
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
 ) -> StrategyResult:
-    for q in (binance_ada_usdt, bitopro_ada_twd, bitopro_usdt_twd):
+    for q in (binance_ada_usdt, bitopro_ada_usdt):
         if not _is_quote_usable(q):
             return _invalid_result(strategy_name, f"invalid quote: {q.exchange} {q.symbol}", config.alert_threshold_pct)
 
     assert binance_ada_usdt.ask is not None
-    assert bitopro_ada_twd.bid is not None
-    assert bitopro_usdt_twd.ask is not None
+    assert bitopro_ada_usdt.bid is not None
 
     qty_ada = config.trade_size_usdt / binance_ada_usdt.ask
-    cost_per_ada_twd = binance_ada_usdt.ask * bitopro_usdt_twd.ask
-    revenue_per_ada_twd = bitopro_ada_twd.bid
+    cost_usdt = qty_ada * binance_ada_usdt.ask
+    revenue_usdt = qty_ada * bitopro_ada_usdt.bid
 
-    cost_twd = qty_ada * cost_per_ada_twd
-    revenue_twd = qty_ada * revenue_per_ada_twd
-
-    stale = _has_stale(binance_ada_usdt, bitopro_ada_twd, bitopro_usdt_twd)
+    stale = _has_stale(binance_ada_usdt, bitopro_ada_usdt)
     out_of_sync = _is_out_of_sync(
         config.max_timestamp_diff_ms,
         config.sync_timestamp_source,
         binance_ada_usdt,
-        bitopro_ada_twd,
-        bitopro_usdt_twd,
+        bitopro_ada_usdt,
     )
 
     return _build_result(
         name=strategy_name,
-        cost_twd=cost_twd,
-        revenue_twd=revenue_twd,
+        cost_twd=cost_usdt,
+        revenue_twd=revenue_usdt,
         threshold_pct=config.alert_threshold_pct,
         buy_fee=scenario.buy_fee,
         sell_fee=scenario.sell_fee,
@@ -396,11 +383,8 @@ def _evaluate_usdt_fixed(
     assert bitopro_usdt_twd.bid is not None
 
     qty_usdt = config.trade_size_usdt
-    cost_per_usdt_twd = bitopro_usdt_twd.ask * binance_usdt_fdusd.ask
-    revenue_per_usdt_twd = bitopro_usdt_twd.bid
-
-    cost_twd = qty_usdt * cost_per_usdt_twd
-    revenue_twd = qty_usdt * revenue_per_usdt_twd
+    cost_usdt = qty_usdt * binance_usdt_fdusd.ask
+    revenue_usdt = qty_usdt * (bitopro_usdt_twd.bid / bitopro_usdt_twd.ask)
 
     stale = _has_stale(binance_usdt_fdusd, bitopro_usdt_twd)
     out_of_sync = _is_out_of_sync(
@@ -412,8 +396,8 @@ def _evaluate_usdt_fixed(
 
     return _build_result(
         name=strategy_name,
-        cost_twd=cost_twd,
-        revenue_twd=revenue_twd,
+        cost_twd=cost_usdt,
+        revenue_twd=revenue_usdt,
         threshold_pct=config.alert_threshold_pct,
         buy_fee=scenario.buy_fee,
         sell_fee=scenario.sell_fee,
@@ -428,7 +412,7 @@ def _evaluate_ada_core(
     *,
     strategy_name: str,
     binance_ada_usdt: Quote,
-    bitopro_ada_twd: Quote,
+    bitopro_ada_usdt: Quote,
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
     scenario: FeeScenario,
@@ -437,7 +421,7 @@ def _evaluate_ada_core(
         return _evaluate_ada_orderbook(
             strategy_name=strategy_name,
             binance_ada_usdt=binance_ada_usdt,
-            bitopro_ada_twd=bitopro_ada_twd,
+            bitopro_ada_usdt=bitopro_ada_usdt,
             bitopro_usdt_twd=bitopro_usdt_twd,
             config=config,
             scenario=scenario,
@@ -445,7 +429,7 @@ def _evaluate_ada_core(
     return _evaluate_ada_fixed(
         strategy_name=strategy_name,
         binance_ada_usdt=binance_ada_usdt,
-        bitopro_ada_twd=bitopro_ada_twd,
+        bitopro_ada_usdt=bitopro_ada_usdt,
         bitopro_usdt_twd=bitopro_usdt_twd,
         config=config,
         scenario=scenario,
@@ -490,7 +474,7 @@ def evaluate_all(quotes: Dict[str, Quote], config: MonitorConfig) -> Dict[str, S
         results[ada_name] = _evaluate_ada_core(
             strategy_name=ada_name,
             binance_ada_usdt=quotes["binance:ADA/USDT"],
-            bitopro_ada_twd=quotes["bitopro:ADA/TWD"],
+            bitopro_ada_usdt=quotes["bitopro:ADA/USDT"],
             bitopro_usdt_twd=quotes["bitopro:USDT/TWD"],
             config=config,
             scenario=sc,
@@ -509,7 +493,7 @@ def evaluate_all(quotes: Dict[str, Quote], config: MonitorConfig) -> Dict[str, S
 def evaluate_ada_strategy(
     *,
     binance_ada_usdt: Quote,
-    bitopro_ada_twd: Quote,
+    bitopro_ada_usdt: Quote,
     bitopro_usdt_twd: Quote,
     config: MonitorConfig,
 ) -> StrategyResult:
@@ -518,7 +502,7 @@ def evaluate_ada_strategy(
     return _evaluate_ada_core(
         strategy_name="ADA_TAKER",
         binance_ada_usdt=binance_ada_usdt,
-        bitopro_ada_twd=bitopro_ada_twd,
+        bitopro_ada_usdt=bitopro_ada_usdt,
         bitopro_usdt_twd=bitopro_usdt_twd,
         config=config,
         scenario=scenario,

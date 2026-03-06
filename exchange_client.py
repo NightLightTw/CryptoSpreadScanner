@@ -64,7 +64,7 @@ class ExchangeClient:
         requests = [
             QuoteRequest("binance", "ADA/USDT"),
             QuoteRequest("binance", "USDT/FDUSD"),
-            QuoteRequest("bitopro", "ADA/TWD"),
+            QuoteRequest("bitopro", "ADA/USDT"),
             QuoteRequest("bitopro", "USDT/TWD"),
         ]
 

@@ -17,7 +17,7 @@ def test_ada_positive_profit_alert_triggers() -> None:
 
     result = evaluate_ada_strategy(
         binance_ada_usdt=quote("binance", "ADA/USDT", bid=0.50, ask=0.50, ts=1000),
-        bitopro_ada_twd=quote("bitopro", "ADA/TWD", bid=16.7, ask=16.8, ts=1400),
+        bitopro_ada_usdt=quote("bitopro", "ADA/USDT", bid=0.52, ask=0.53, ts=1400),
         bitopro_usdt_twd=quote("bitopro", "USDT/TWD", bid=32.9, ask=33.0, ts=1300),
         config=cfg,
     )
@@ -60,7 +60,7 @@ def test_out_of_sync_disables_alert() -> None:
 
     result = evaluate_ada_strategy(
         binance_ada_usdt=quote("binance", "ADA/USDT", bid=0.50, ask=0.50, ts=1000),
-        bitopro_ada_twd=quote("bitopro", "ADA/TWD", bid=17.0, ask=17.2, ts=3000),
+        bitopro_ada_usdt=quote("bitopro", "ADA/USDT", bid=0.52, ask=0.53, ts=3000),
         bitopro_usdt_twd=quote("bitopro", "USDT/TWD", bid=33.0, ask=33.0, ts=1200),
         config=cfg,
     )
@@ -96,7 +96,7 @@ def test_maker_result_is_better_than_taker_with_lower_fees() -> None:
     quotes = {
         "binance:ADA/USDT": quote("binance", "ADA/USDT", bid=0.2716, ask=0.2717, ts=1000),
         "binance:USDT/FDUSD": quote("binance", "USDT/FDUSD", bid=0.9997, ask=0.9998, ts=1100),
-        "bitopro:ADA/TWD": quote("bitopro", "ADA/TWD", bid=8.619, ask=8.6296, ts=1200),
+        "bitopro:ADA/USDT": quote("bitopro", "ADA/USDT", bid=0.2722, ask=0.2728, ts=1200),
         "bitopro:USDT/TWD": quote("bitopro", "USDT/TWD", bid=31.761, ask=31.771, ts=1300),
     }
     results = evaluate_all(quotes, cfg)
@@ -123,11 +123,11 @@ def test_received_timestamp_sync_avoids_false_out_of_sync() -> None:
             timestamp_ms=1000,
             received_timestamp_ms=10000,
         ),
-        bitopro_ada_twd=Quote(
+        bitopro_ada_usdt=Quote(
             exchange="bitopro",
-            symbol="ADA/TWD",
-            bid=17.0,
-            ask=17.2,
+            symbol="ADA/USDT",
+            bid=0.52,
+            ask=0.53,
             timestamp_ms=3000,
             received_timestamp_ms=10100,
         ),
@@ -174,14 +174,14 @@ def test_orderbook_model_uses_depth_and_ignores_fixed_slippage_bps() -> None:
             received_timestamp_ms=1000,
             asks=((1.0, 5000.0),),
         ),
-        "bitopro:ADA/TWD": Quote(
+        "bitopro:ADA/USDT": Quote(
             exchange="bitopro",
-            symbol="ADA/TWD",
-            bid=16.7,
-            ask=16.8,
+            symbol="ADA/USDT",
+            bid=0.52,
+            ask=0.53,
             timestamp_ms=1000,
             received_timestamp_ms=1000,
-            bids=((16.7, 5000.0),),
+            bids=((0.52, 5000.0),),
         ),
         "bitopro:USDT/TWD": Quote(
             exchange="bitopro",
@@ -217,13 +217,13 @@ def test_orderbook_model_returns_invalid_when_depth_insufficient() -> None:
             timestamp_ms=1000,
             asks=((0.5, 100.0),),  # insufficient depth for 1000 USDT budget
         ),
-        bitopro_ada_twd=Quote(
+        bitopro_ada_usdt=Quote(
             exchange="bitopro",
-            symbol="ADA/TWD",
-            bid=16.7,
-            ask=16.8,
+            symbol="ADA/USDT",
+            bid=0.52,
+            ask=0.53,
             timestamp_ms=1000,
-            bids=((16.7, 10000.0),),
+            bids=((0.52, 10000.0),),
         ),
         bitopro_usdt_twd=Quote(
             exchange="bitopro",

@@ -50,6 +50,8 @@ class UiReporter:
         print("-" * 98)
 
         for key in sorted(quotes.keys()):
+            if "/TWD" in key:
+                continue
             q = quotes[key]
             bid = f"{q.bid:.8f}" if q.bid is not None else "-"
             ask = f"{q.ask:.8f}" if q.ask is not None else "-"
@@ -62,9 +64,9 @@ class UiReporter:
         print("Columns: EDGE=REV-COST, FEES=buy_fee+sell_fee, SLIP=slippage deduction")
         print("-" * 160)
         print(
-            f"{'STRATEGY':<12} {'STATUS':<12} {'COST(TWD)':>12} {'REV(TWD)':>12} "
-            f"{'EDGE(TWD)':>12} {'FEES(TWD)':>12} {'SLIP(TWD)':>12} "
-            f"{'NET(TWD)':>12} {'NET(%)':>10} {'ALERT':>8}"
+            f"{'STRATEGY':<12} {'STATUS':<12} {'COST(USDT)':>12} {'REV(USDT)':>12} "
+            f"{'EDGE(USDT)':>12} {'FEES(USDT)':>12} {'SLIP(USDT)':>12} "
+            f"{'NET(USDT)':>12} {'NET(%)':>10} {'ALERT':>8}"
         )
         print("-" * 160)
 

@@ -86,8 +86,9 @@ async def run_monitor(args: argparse.Namespace) -> None:
     )
     assumptions_summary = (
         f"one-order size={config.trade_size_usdt:.2f} USDT | "
-        "ADA path: buy ADA/USDT@Binance -> sell ADA/TWD@BitoPro | "
-        "USDT path: Binance USDT/FDUSD benchmark -> sell USDT/TWD@BitoPro | "
+        "all PnL in USDT | "
+        "ADA path: buy ADA/USDT@Binance -> sell ADA/USDT@BitoPro | "
+        "USDT path: Binance USDT/FDUSD benchmark vs BitoPro USDT market round-trip | "
         "net = edge - buy_fee - sell_fee - slip"
     )
 

@@ -6,8 +6,8 @@ Real-time CLI monitor for Binance buy vs BitoPro sell profitability (ADA + USDT)
 
 - 1-second polling by default (`--poll-interval` configurable)
 - Two strategies:
-  - `ADA`: Buy `ADA/USDT` on Binance, sell `ADA/TWD` on BitoPro
-  - `USDT`: Binance benchmark `USDT/FDUSD` vs BitoPro `USDT/TWD`
+  - `ADA`: Buy `ADA/USDT` on Binance, sell `ADA/USDT` on BitoPro
+  - `USDT`: Binance `USDT/FDUSD` benchmark vs BitoPro `USDT` market round-trip (USDT-equivalent)
 - Includes fees + slippage in net profit calculation
 - Stale quote / out-of-sync timestamp protection
 - Terminal alert when net profit % exceeds threshold (`--alert-threshold`, default 0.2)
@@ -90,8 +90,8 @@ python main.py --slippage-model orderbook --orderbook-depth 20
 ## One-order Assumptions
 
 - One order size is defined by `--trade-size-usdt` (default `1000` USDT).
-- ADA path: Buy `ADA/USDT` on Binance, then sell `ADA/TWD` on BitoPro.
-- USDT path: Use Binance `USDT/FDUSD` as benchmark, then sell `USDT/TWD` on BitoPro.
+- ADA path: Buy `ADA/USDT` on Binance, then sell `ADA/USDT` on BitoPro.
+- USDT path: Use Binance `USDT/FDUSD` as benchmark, and evaluate BitoPro `USDT` market in USDT-equivalent terms.
 - Net formula: `net = edge - buy_fee - sell_fee - slip`.
 - In `orderbook` mode, slippage is embedded in VWAP `COST/REV`; extra fixed slip deduction is `0`.
 
